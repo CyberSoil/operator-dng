@@ -1,1 +1,14 @@
-{"name":"Оператор ДНГ","short_name":"Оператор","start_url":"./","scope":"./","display":"standalone","background_color":"#101b26","theme_color":"#101b26","icons":[{"src":"icon.svg","sizes":"any","type":"image/svg+xml"}]}
+{
+  "name": "Оператор ДНГ",
+  "short_name": "Оператор",
+  "start_url": "./",
+  "scope": "./",
+  "display": "standalone",
+  "background_color": "#f3f5fa",
+  "theme_color": "#f3f5fa",
+  "lang": "ru",
+  "icons": [
+    { "src": "v3/touch.png", "sizes": "512x512", "type": "image/png" },
+    { "src": "icon.svg", "sizes": "any", "type": "image/svg+xml" }
+  ]
+}

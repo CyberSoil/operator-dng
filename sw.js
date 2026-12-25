@@ -1,1 +1,48 @@
-const CACHE='operator-dng-v2';self.addEventListener('install',e=>e.waitUntil(caches.open(CACHE).then(c=>c.addAll(['./','./index.html','./manifest.json','./icon.svg'])).then(()=>self.skipWaiting())));self.addEventListener('activate',e=>e.waitUntil(caches.keys().then(keys=>Promise.all(keys.filter(k=>k.startsWith('operator-dng-')&&k!==CACHE).map(k=>caches.delete(k)))).then(()=>self.clients.claim())));self.addEventListener('fetch',e=>{if(e.request.method!=='GET'||new URL(e.request.url).origin!==location.origin)return;e.respondWith(fetch(e.request).then(r=>{if(r.ok){const copy=r.clone();caches.open(CACHE).then(c=>c.put(e.request,copy))}return r}).catch(async()=>await caches.match(e.request)||(e.request.mode==='navigate'?await caches.match('./index.html'):Response.error())||Response.error()))});
+const CACHE = 'operator-dng-v3.0.0'
+const files = [
+  './',
+  './index.html',
+  './manifest.json',
+  './icon.svg',
+  './v3/touch.png',
+  './v3/style.css',
+  './v3/app.js',
+  './v3/parser.js',
+  './v3/icons.js',
+  './v3/voice.js',
+  './v3/recognize.js',
+  './v3/audio.js',
+  './v3/mic.js',
+]
+const base = self.registration.scope
+self.addEventListener('install', (event) =>
+  event.waitUntil(
+    (async () => {
+      const cache = await caches.open(CACHE)
+      await cache.addAll(files.map((path) => new Request(new URL(path, base), { cache: 'reload' })))
+      await self.skipWaiting()
+    })(),
+  ),
+)
+self.addEventListener('activate', (event) =>
+  event.waitUntil(
+    (async () => {
+      for (const key of await caches.keys())
+        if (key.startsWith('operator-dng-v') && key !== CACHE) await caches.delete(key)
+      await self.clients.claim()
+    })(),
+  ),
+)
+self.addEventListener('fetch', (event) => {
+  const r = event.request
+  if (r.method !== 'GET' || !r.url.startsWith(base)) return
+  event.respondWith(
+    (async () => {
+      const cache = await caches.open(CACHE)
+      const cached = await cache.match(r, { ignoreSearch: true })
+      if (cached) return cached
+      if (r.mode === 'navigate') return (await cache.match('./index.html')) || fetch(r)
+      return fetch(r)
+    })(),
+  )
+})
