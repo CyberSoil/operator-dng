@@ -3,6 +3,37 @@ const name = 'dng-local-whisper-2172'
 const root = new URL('./voice-data/', location.href).href
 const library = 'https://cdn.jsdelivr.net/npm/@xenova/transformers@2.17.2/dist/'
 const assets = {
+  small: [
+    ['transformers.min.js', 897938, 'bcf7cf304e51f470ed59409622b9d6ffbad80dfcf5baf6a40c919e4b9c4ff812'],
+    ['ort-wasm-simd.wasm', 10014674, '9bd07bababc65f53d061f457233eeae501be7ceb8a2adb9eef52d87fe776d865'],
+    ['small/config.json', 2232, '5a6429d21d7a3379dd0861b74510f9f7076f32b563bffc9fcb072482d55ab3be'],
+    [
+      'small/generation_config.json',
+      3837,
+      '0b7407a4e53a677f826e03c75d409e6f830663932bf43dda3b08c5efa2223279',
+    ],
+    [
+      'small/preprocessor_config.json',
+      339,
+      'a6a76d28c93edb273669eb9e0b0636a2bddbb1272c3261e47b7ca6dfdbac1b8d',
+    ],
+    ['small/tokenizer.json', 2480466, '27fc476bfe7f17299480be2273fc0608e4d5a99aba2ab5dec5374b4482d1a566'],
+    [
+      'small/tokenizer_config.json',
+      282683,
+      '2a4c4281cf9f51ac6ccc406fdc711a087afe6530f671fa7b80953edc498275ce',
+    ],
+    [
+      'small/onnx/decoder_model_merged_quantized.onnx',
+      156780950,
+      'fcfc6100dc7339e7507e10f8b274350be7c4f8d8b575f0293f94cc0e156d6d24',
+    ],
+    [
+      'small/onnx/encoder_model_quantized.onnx',
+      92324809,
+      '969f5ac12974340386bf7a02ea6626003e5e2dee396ffc6ab0eec282bf55ba06',
+    ],
+  ],
   base: [
     ['transformers.min.js', 897938, 'bcf7cf304e51f470ed59409622b9d6ffbad80dfcf5baf6a40c919e4b9c4ff812'],
     ['ort-wasm-simd.wasm', 10014674, '9bd07bababc65f53d061f457233eeae501be7ceb8a2adb9eef52d87fe776d865'],
@@ -73,7 +104,12 @@ export async function install(m, progress, signal) {
     if (signal.aborted) throw Error('Загрузка остановлена')
     if (!(await cache.match(url(f)))) {
       const source = f.startsWith(m + '/')
-        ? 'https://huggingface.co/Xenova/whisper-' + m + '/resolve/main/' + f.slice(m.length + 1)
+        ? 'https://huggingface.co/Xenova/whisper-' +
+          m +
+          '/resolve/' +
+          (m === 'small' ? '2d67713f236afa48a18992566e7647f6ca848e13' : 'main') +
+          '/' +
+          f.slice(m.length + 1)
         : library + f
       const response = await fetch(source, { signal, credentials: 'omit', referrerPolicy: 'no-referrer' })
       if (!response.ok) throw Error('Не удалось загрузить ' + f + ' (' + response.status + ')')
@@ -127,10 +163,13 @@ export function transcribe(m, pcm) {
     worker ??= new Worker(new URL('./recognize.js', import.meta.url), { type: 'module' })
     rejectJob = reject
     clearTimeout(timer)
-    timer = setTimeout(() => {
-      reject(Error('Телефон не успел обработать запись'))
-      unload()
-    }, 120000)
+    timer = setTimeout(
+      () => {
+        reject(Error('Телефон не успел обработать запись'))
+        unload()
+      },
+      m === 'small' ? 180000 : 120000,
+    )
     worker.onerror = (e) => {
       reject(Error(e.message || 'Ошибка запуска модели'))
       unload()

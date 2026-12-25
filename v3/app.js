@@ -56,7 +56,7 @@ function checked(x) {
     !x.captures.every((a) => str(a.text) && Number.isFinite(a.at))
   )
     throw Error()
-  if (x.model && !['tiny', 'base'].includes(x.model)) throw Error()
+  if (x.model && !['tiny', 'base', 'small'].includes(x.model)) throw Error()
   if (x.dict && !str(x.dict)) throw Error()
   return { ...blank(), ...x }
 }
@@ -86,6 +86,10 @@ const path = (id) => {
   for (let o = find(id); o; o = find(o.parent)) a.unshift(o.name)
   return a.join(' / ') || 'Общие задачи'
 }
+const appleMobile =
+  /iPhone|iPad|iPod/.test(navigator.userAgent) ||
+  (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1)
+const useDictation = () => db.inputMode === 'dictation' || (!db.inputMode && appleMobile)
 const context = () => (db.context?.day === day() ? find(db.context.id) : null)
 const complete = (t) => (t.kind === 'Ежедневная' ? (t.days || []).includes(day()) : !!t.done)
 const today = (t) =>
@@ -170,19 +174,20 @@ function home() {
     left = a.filter((t) => !complete(t)),
     n = a.length - left.length
   const date = new Date().toLocaleDateString('ru-RU', { weekday: 'long', day: 'numeric', month: 'long' })
+  const dictation = useDictation()
   const status = working
     ? 'Распознаю на телефоне…'
     : modelReady
-      ? 'Офлайн · ' + (db.model === 'base' ? 'Whisper Base' : 'Whisper Tiny')
+      ? 'Офлайн · ' + ('Whisper ' + ({ base: 'Base', tiny: 'Tiny', small: 'Small' }[db.model] || ''))
       : 'Загрузить для офлайна'
   return (
     header('Моя смена', date[0].toUpperCase() + date.slice(1) + '  ·  ' + db.shift) +
     `<div class="hero">
  ${btn('context', I('pin') + '<span>' + esc(context()?.name || 'Выбрать куст') + '</span>' + I('down'), 'context')}
- <div class="orbit"><button id="mic" data-a="record" aria-label="Записать голосом" ${working ? 'disabled' : ''}>${I('mic')}</button></div>
- <h2>${working ? 'Обрабатываю запись' : 'Нажми и говори'}</h2>
- <p>${modelReady ? 'Куст, объект и задача одной фразой' : 'Без пакета запись попадёт в «На разбор»'}</p>
- <div class="flex">${btn('quick', I('keyboard') + 'Текст')}${btn('models', I('wave') + '<span id="pack">' + status + '</span>')}</div>
+ <div class="orbit"><button id="mic" data-a="${dictation ? 'dictate' : 'record'}" aria-label="${dictation ? 'Диктовка iPhone' : 'Записать голосом'}" ${working ? 'disabled' : ''}>${I('mic')}</button></div>
+ <h2>${working ? 'Обрабатываю запись' : dictation ? 'Диктовка iPhone' : 'Нажми и говори'}</h2>
+ <p>${dictation ? 'Нажми и используй микрофон клавиатуры' : modelReady ? 'Куст, объект и задача одной фразой' : 'Без пакета запись попадёт в «На разбор»'}</p>
+ <div class="flex">${dictation ? btn('record', I('wave') + 'Whisper') : btn(appleMobile ? 'dictate' : 'quick', I('keyboard') + (appleMobile ? 'Диктовка iPhone' : 'Текст'))}${btn('models', I('wave') + '<span id="pack">' + status + '</span>')}</div>
  </div>
  <div class="shortcuts">
  ${btn('inbox', I('inbox') + 'На разбор <b>' + pending().length + '</b>')}
@@ -537,17 +542,31 @@ function plan(c) {
         t.object === id && t.date === p.date && objectKey(t.title) === objectKey(p.title) && !complete(t),
     )
   if (
-    c.audio &&
+    (c.audio || c.input === 'dictation') &&
     !p.journal &&
     p.fields.length &&
     /(?:^|\s)(?:запуск|пуск|запустить)(?![а-я])/i.test(p.title.toLowerCase())
   )
     p.review ||= 'Перед сохранением запуска проверьте номера и время.'
   if (duplicate) p.reason = p.reason || 'Похожая задача уже есть'
-  if (c.audio && missing.length) p.reason = p.reason || 'Подтвердите новый объект'
-  if (c.audio && (db.model === 'tiny' || db.verifyAll)) p.reason = p.reason || 'Проверьте распознанную задачу'
+  if ((c.audio || c.input === 'dictation') && missing.length)
+    p.reason = p.reason || 'Подтвердите новый объект'
+  if ((c.audio && db.model === 'tiny') || ((c.audio || c.input === 'dictation') && db.verifyAll))
+    p.reason = p.reason || 'Проверьте распознанную задачу'
   if (/(.{6,90})\1{2}/i.test(c.text)) p.reason = 'В расшифровке есть повторы'
-  return { ...p, id, missing, where: names.join(' / ') || 'Общие задачи' }
+  const padField = p.fields.find((f) => f[2] === 'Куст')
+  const knownPads =
+    padField && p.unit && missing.length
+      ? db.objects
+          .filter((o) => o.parent && objectKey(o.name) === objectKey(p.unit))
+          .map((o) => find(o.parent))
+          .filter(
+            (o) => o && !o.parent && objectKey(o.name) !== objectKey(p.pad) && /^Куст \d+$/i.test(o.name),
+          )
+          .filter((o, i, a) => a.findIndex((x) => x.id === o.id) === i)
+      : []
+  if (knownPads.length) p.review ||= 'Такая скважина уже есть на другом кусту. Проверьте номер.'
+  return { ...p, id, missing, knownPads, where: names.join(' / ') || 'Общие задачи' }
 }
 function assign(c, p) {
   if (c.link) return
@@ -600,15 +619,24 @@ function route(c) {
 function preview(p) {
   return `<div class="panel"><small>${p.journal ? 'Журнал' : 'Задача'} · ${esc(p.where)}</small><h2>${esc(p.title || 'Нет действия')}</h2><p>${p.journal ? '' : esc([calendar(p.date), p.time, p.priority].filter(Boolean).join(' · '))}</p>${p.reason ? '<strong class="hot">' + esc(p.reason) + '</strong>' : ''}</div>`
 }
-function quick() {
+function quick(dictating = false) {
   modal(
-    'Быстрый ввод',
-    '<textarea name="text" maxlength="4000" required autofocus placeholder="Куст 12, скважина 345, проверить давление завтра в 11:00"></textarea><div id="preview"></div>' +
+    dictating ? 'Диктовка / текст' : 'Быстрый ввод',
+    (dictating
+      ? '<p class="small">Нажмите микрофон системной клавиатуры, произнесите задачу и нажмите «Готово». Распознаёт iPhone, как в «Заметках».</p>'
+      : '') +
+      '<textarea name="text" maxlength="4000" required autofocus placeholder="Куст 12, скважина 345, проверить давление завтра в 11:00"></textarea><div id="preview"></div>' +
       btn('task', 'Заполнить вручную', 'secondary') +
       btn('help', 'Как говорить', 'secondary'),
     (v) => {
       if (!v.text.trim()) return
-      const c = { id: uid(), text: v.text.trim(), at: Date.now(), context: context()?.id }
+      const c = {
+        id: uid(),
+        text: v.text.trim(),
+        at: Date.now(),
+        context: context()?.id,
+        ...(dictating ? { input: 'dictation' } : {}),
+      }
       db.captures.push(c)
       if (save()) {
         close()
@@ -618,9 +646,17 @@ function quick() {
     'Готово',
   )
   const input = $('textarea')
+  if (dictating) input.focus()
   input.oninput = () =>
     ($('#preview').innerHTML = input.value.trim()
-      ? preview(plan({ text: input.value, at: Date.now(), context: context()?.id }))
+      ? preview(
+          plan({
+            text: input.value,
+            at: Date.now(),
+            context: context()?.id,
+            ...(dictating ? { input: 'dictation' } : {}),
+          }),
+        )
       : '')
 }
 async function capture(c) {
@@ -634,7 +670,7 @@ async function capture(c) {
    open
      ? `<p id="reviewHint"></p><textarea id="words" maxlength="4000" placeholder="Введите или исправьте текст">${esc(c.text)}</textarea>
  <div id="numbers" class="flex"></div><div id="preview"></div>
- ${c.audio ? btn(modelReady ? 'again:' + c.id : 'models', modelReady ? 'Распознать ещё раз' : 'Настроить распознавание', 'secondary') : ''}
+ ${c.audio ? btn(modelReady ? 'again:' + c.id : 'models', modelReady ? 'Распознать ещё раз' : 'Настроить распознавание', 'secondary') + (modelReady ? btn('models', 'Выбрать модель распознавания', 'secondary') : '') : ''}
  ${btn('manual:' + c.id, 'Выбрать объект вручную', 'secondary')}${btn('log:' + c.id, 'Записать в журнал', 'secondary')}`
      : '<p class="note">' +
        esc(c.text) +
@@ -688,6 +724,20 @@ async function capture(c) {
         )
       $('#preview').innerHTML = $('#words').value.trim()
         ? preview(p) +
+          (p.knownPads.length
+            ? '<p class="small">Такая скважина есть в ваших объектах</p>' +
+              p.knownPads
+                .slice(0, 6)
+                .map(
+                  (o) =>
+                    '<button type="button" class="secondary" data-suggest-pad="' +
+                    esc(o.id) +
+                    '">' +
+                    esc(o.name + ' / ' + p.unit) +
+                    '</button>',
+                )
+                .join('')
+            : '') +
           (p.reason === 'Уточните куст' && p.unit
             ? '<label>На каком кусте?<select id="pickPad">' +
               options(
@@ -711,6 +761,17 @@ async function capture(c) {
     }
     $('#words').oninput = () => update()
     update()
+    $('#preview').onclick = (e) => {
+      const b = e.target.closest('[data-suggest-pad]')
+      if (!b) return
+      const p = proposed(),
+        chosen = p.knownPads.find((o) => o.id === b.dataset.suggestPad)
+      const field = p.fields.find((f) => f[2] === 'Куст')
+      if (chosen && field) {
+        words.value = p.normalized.slice(0, field[0]) + chosen.name + p.normalized.slice(field[1])
+        update()
+      }
+    }
     $('#preview').onchange = (e) => {
       if (e.target.id === 'pickPad' && e.target.value) {
         c.context = e.target.value
@@ -739,14 +800,14 @@ function help() {
  ${box(['Куст 12, скважина 345, проверить давление завтра в 11:00', 'Куст 16, АГЗУ 2, срочно осмотреть задвижки', 'Куст 15, блок гребёнки, снять показания', 'Общая задача, каждый день подготовить отчёт', 'В журнал, куст 12, пробы отобраны'].map((s) => '<div class="panel">' + s + '</div>').join(''))}
  <p>Если куст уже выбран, можно говорить «Скважина 345, проверить давление». Утро и вечер сохраняются словами. Для календаря укажите точное время.</p>
  <p>Новые номера подтверждайте на слух. Фраза «На всех кустах» создаёт одну общую задачу. Голосом нельзя закрыть задачу или управлять оборудованием.</p>
- <p>В режиме «Текст» можно использовать клавиатуру iPhone. Системная диктовка работает по правилам iOS.</p>`,
+ <p>В режиме «Диктовка iPhone» речь преобразует в текст системная клавиатура. Нажмите её микрофон, затем «Готово». Аудиофайл при этом не создаётся. Режим Whisper записывает и распознаёт звук отдельно.</p>`,
   )
 }
 function models() {
   modal(
     'Голос без сети',
     `<p>Загрузите пакет один раз при хорошей связи. Оставьте приложение открытым до проверки. Запись обрабатывается на устройстве.</p>
- ${box(go('install:base', 'wave', 'Whisper Base · 91 МБ', 'Лучше для номеров и терминов', db.model === 'base' && modelReady ? '✓' : '') + go('install:tiny', 'wave', 'Whisper Tiny · 55 МБ', 'Легче, с проверкой каждой записи', db.model === 'tiny' && modelReady ? '✓' : ''))}
+ ${box(go('install:small', 'wave', 'Whisper Small · 263 МБ', 'Точнее, но тяжелее. Попробуйте на iPhone 17', db.model === 'small' && modelReady ? '✓' : '') + go('install:base', 'wave', 'Whisper Base · 91 МБ', 'Средний по размеру', db.model === 'base' && modelReady ? '✓' : '') + go('install:tiny', 'wave', 'Whisper Tiny · 55 МБ', 'Легче, с проверкой каждой записи', db.model === 'tiny' && modelReady ? '✓' : ''))}
  <div id="loading"></div><p>Загрузка с jsDelivr и Hugging Face начинается по нажатию. При обрыве повторите загрузку. Готовые файлы будут использованы снова.</p>
  ${btn('help', 'Примеры команд', 'secondary')}${btn('settings', 'Словарь и настройки', 'secondary')}`,
   )
@@ -968,8 +1029,15 @@ function report() {
 function settings() {
   modal(
     'Настройки',
-    `<p>Оператор ДНГ 3.1 · ${offline ? 'Офлайн-копия готова' : 'Проверяю офлайн-копию'}</p>
+    `<p>Оператор ДНГ 3.2 · ${offline ? 'Офлайн-копия готова' : 'Проверяю офлайн-копию'}</p>
  ${box(go('models', 'wave', 'Распознавание', modelReady ? 'Whisper ' + db.model : 'Пакет не установлен') + go('help', 'mic', 'Как говорить'))}
+ <label>Главная кнопка микрофона<select name="inputMode">${options(
+   [
+     ['dictation', 'Диктовка клавиатуры'],
+     ['whisper', 'Whisper с аудиозаписью'],
+   ],
+   useDictation() ? 'dictation' : 'whisper',
+ )}</select></label>
  <label class="switch">Останавливать запись после паузы<input type="checkbox" name="auto" ${db.manualStop ? '' : 'checked'}></label>
  <label class="switch">Проверять все голосовые задачи<input type="checkbox" name="verify" ${db.verifyAll ? 'checked' : ''}></label>
  <details><summary>Мой словарь</summary><p>Одна замена на строку. Слева напишите, что услышала модель, справа — как правильно.</p><textarea name="dict" placeholder="а гэ зэ у = АГЗУ">${esc(db.dict)}</textarea></details>
@@ -985,6 +1053,7 @@ function settings() {
     (v) => {
       if (v.start && v.end && v.end < v.start) return alert('Проверьте даты вахты')
       Object.assign(db, {
+        inputMode: v.inputMode,
         manualStop: !v.auto,
         verifyAll: !!v.verify,
         dict: v.dict,
@@ -1119,6 +1188,9 @@ document.addEventListener('click', async (e) => {
     case 'task':
       task(id)
       break
+    case 'dictate':
+      quick(true)
+      break
     case 'quick':
       quick()
       break
@@ -1169,7 +1241,7 @@ document.addEventListener('click', async (e) => {
     case 'manual':
     case 'log': {
       if (c && $('#words')) {
-        if (c.audio && c.text) c.original ??= c.text
+        if ((c.audio || c.input === 'dictation') && c.text) c.original ??= c.text
         c.text = $('#words').value.trim()
         if (!save()) return
       }
