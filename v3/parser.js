@@ -23,16 +23,35 @@ for (const [list, start, step] of [
 ])
   list.split(' ').forEach((w, i) => (values[w] = start + i * step))
 const norm = (s) => s.toLowerCase().replaceAll('ё', 'е')
-function number(s) {
+const ordinals = {}
+for (const [words, start, step] of [
+  [
+    'первый второй третий четвертый пятый шестой седьмой восьмой девятый десятый одиннадцатый двенадцатый тринадцатый четырнадцатый пятнадцатый шестнадцатый семнадцатый восемнадцатый девятнадцатый',
+    1,
+    1,
+  ],
+  ['двадцатый тридцатый сороковой пятидесятый шестидесятый семидесятый восьмидесятый девяностый', 20, 10],
+  ['сотый двухсотый трехсотый четырехсотый пятисотый шестисотый семисотый восьмисотый девятисотый', 100, 100],
+])
+  words.split(' ').forEach((word, i) => {
+    const v = start + i * step
+    ordinals[word] = v
+    for (const suffix of ['ая', 'ом', 'ого', 'ую']) ordinals[word.slice(0, -2) + suffix] = v
+  })
+function number(s, object = false) {
   const digits = s.match(/^(\d+)(?:[-–]?([абвгдкнр])(?=$|[\s.,;]))?/u)
-  if (digits) return [digits[1] + (digits[2] || '').toUpperCase(), digits[0].length]
+  if (digits) {
+    const ordinal = object && s.slice(digits[1].length).match(/^[-–]?(?:й|ый|ой|ая|ом|го|я)(?![а-я])/)
+    if (ordinal) return [digits[1], digits[1].length + ordinal[0].length]
+    return [digits[1] + (digits[2] || '').toUpperCase(), digits[0].length]
+  }
   let total = 0,
     n = 0,
     rank = 4,
     len = 0
   for (const m of s.matchAll(/([а-я]+)(?:[ -]+|$|(?=[.,;:]))/gu)) {
     if (m.index !== len) break
-    let v = values[m[1]]
+    let v = values[m[1]] ?? (object ? ordinals[m[1]] : undefined)
     if (/^тысяч[аи]?$/.test(m[1]) && !total) {
       total = (n || 1) * 1000
       n = 0
@@ -46,8 +65,77 @@ function number(s) {
     }
     len += m[0].length
   }
-  return len ? [String(total + n), len] : ['', 0]
+  return len ? [String(total + n), s.slice(0, len).trimEnd().length] : ['', 0]
 }
+// Join a single well number spoken in pairs. Always ask before filing this interpretation.
+function wellPairs(s, context) {
+  let review = ''
+  const marker = /(?<![а-я])(?:скважина|скважину|скважине|скв\.?|склада)(?![а-я])\s*(?:(?:номер|№)\s*)?/g
+  const edits = []
+  for (const m of s.matchAll(marker)) {
+    const after = s.slice(m.index + m[0].length)
+    const [left, n] = number(after)
+    if (!/^\d{2}$/.test(left)) continue
+    const separator = after.slice(n).match(/^(?:\s*[,.-]\s*|\s+)/)?.[0]
+    if (!separator) continue
+    const rest = after.slice(n + separator.length)
+    const [right, size] = number(rest)
+    if (!/^\d{2}$/.test(right) || /^(?:[:\dа-я]|\s*[,./-]?\s*\d|\s*(?:и|или)\s+\d)/.test(rest.slice(size)))
+      continue
+    const suspect = m[0].startsWith('склада')
+    if (suspect) {
+      const prefix = s.slice(0, m.index).trim()
+      if (!((context && !prefix) || /^куст[ауе]?\s*(?:(?:№|номер)\s*)?\d+(?:-?й)?[,. ]*$/.test(prefix)))
+        continue
+      if (!/^[,. ]*(?:запуск|пуск|запустить|проверить|осмотр|замер|отобрать|снять)/.test(rest.slice(size)))
+        continue
+    }
+    const value = left + right
+    review = suspect
+      ? 'Возможно, «склада» означает «скважина». Сверьте оба номера с записью.'
+      : 'Две пары цифр приняты за один номер. Проверьте его.'
+    edits.push([m.index, m.index + m[0].length + n + separator.length + size, 'скважина ' + value])
+  }
+  for (const [a, b, t] of edits.reverse()) s = s.slice(0, a) + t + s.slice(b)
+  return { s, review }
+}
+
+// A time expression must be outside the equipment number. Do not equate “на 6 часов” with 06:00.
+function spokenTime(text) {
+  for (const m of text.matchAll(/(?:^|\s)(в|к|до|на)\s+/gu)) {
+    const after = text.slice(m.index + m[0].length)
+    const [hour, n] = number(after)
+    if (!/^\d{1,2}$/.test(hour) || +hour > 23 || !/^($|[\s,.;!?])/.test(after.slice(n))) continue
+    let h = +hour,
+      end = n
+    const hours = after.slice(end).match(/^\s+час(?:а|ов)?(?![а-я])/)
+    if (hours) end += hours[0].length
+    const minutes = after.slice(end).match(/^\s+/)
+    let min = ''
+    if (minutes) {
+      const [v, len] = number(after.slice(end + minutes[0].length))
+      if (v) {
+        if (!/^\d{1,2}$/.test(v) || +v > 59) continue
+        min = v
+        end += minutes[0].length + len
+        end += after.slice(end).match(/^\s+минут[ыау]?(?![а-я])/)?.[0].length || 0
+      }
+    }
+    const period = after.slice(end).match(/^\s+(утра|утром|вечера|вечером|дня|днем|ночи|ночью)(?![а-я])/)
+    if (period) {
+      end += period[0].length
+      if (h < 12 && /^(вечер|дн)/.test(period[1])) h += 12
+      if (h === 12 && /^ноч/.test(period[1])) h = 0
+    } else if ((m[1] === 'на' && !min) || (h < 12 && !hours && !min)) continue
+    if (!/^($|[\s,.;!?])/.test(after.slice(end))) continue
+    return {
+      time: String(h).padStart(2, '0') + ':' + min.padStart(2, '0'),
+      phrase: (m[0] + after.slice(0, end)).trim(),
+    }
+  }
+  return { time: '', phrase: '' }
+}
+
 export function localDay(d = new Date(), off = 0) {
   const t = new Date(d)
   t.setDate(t.getDate() + off)
@@ -83,11 +171,13 @@ export function parse(raw, context = '', ref = new Date(), dict = '') {
   }
   s = s
     .replace(/(?<![а-я])(?:кус|кушт|куз|кустик)(?= +(?:номер|[0-9]))/g, 'куст')
-    .replace(/скваж[еи]нн?[оауы]/g, 'скважина')
+    .replace(/скваж[еи]нн?[оау]/g, 'скважина')
   s = s
     .replace(/(?:на |по )?(\d+)(?:-?(?:м|ом|й))? куст(?:у|е)?(?![а-я])/gu, 'куст $1')
     .replace(/(?<![а-я])(?:а[ -])?гэ[ -]з[эе][ -]у(?![а-я])/g, 'агзу')
     .replace(/(?<![а-я])(?:бэ|бе) (?:гэ|ге)(?![а-я])/g, 'бг')
+  const grouped = wellPairs(s, context)
+  s = grouped.s
   let general = /(?:общая задача|общие задачи|на всех кустах|все кусты|для всех кустов)/.test(s)
   let journal =
     /(?:^|\s)(?:запись в журнал|в журнал|заметка|запиши в журнал|записать в журнал|журнал)(?=[\s,.:]|$)/.test(
@@ -102,7 +192,7 @@ export function parse(raw, context = '', ref = new Date(), dict = '') {
     const k = kind(m[0]),
       from = m.index + m[0].length
     const gap = s.slice(from).match(/^[ ,:.-]*(?:(?:номер(?:ом)?|№|n)\s*)?/)[0]
-    const [value, len] = number(s.slice(from + gap.length))
+    const [value, len] = number(s.slice(from + gap.length), true)
     if ((k === 'Куст' || k === 'Скважина' || /номер|№/.test(gap)) && !value)
       reason = 'Не расслышал номер объекта'
     if (value && /^[ -]+\d/.test(s.slice(from + gap.length + len))) reason = 'Проверьте разделённый номер'
@@ -121,7 +211,7 @@ export function parse(raw, context = '', ref = new Date(), dict = '') {
       if (unit) many = true
       unit = k + (value ? ' ' + value : '')
     }
-    spans.push([m.index, from + gap.length + len])
+    spans.push([m.index, from + gap.length + len, k, value])
   }
   if (
     many ||
@@ -144,26 +234,13 @@ export function parse(raw, context = '', ref = new Date(), dict = '') {
       : 'Разовая'
   const offset = s.includes('послезавтра') ? 2 : s.includes('завтра') ? 1 : 0
   const date = localDay(ref, offset)
-  let time = ''
-  const tm = s.match(/(?:^|\s)(?:(?:в|к|до|на)\s+)?([01]?\d|2[0-3]):([0-5]\d)(?=\D|$)/)
-  if (tm) time = tm[1].padStart(2, '0') + ':' + tm[2]
-  else {
-    const timeWord = s.match(/(?:^|\s)(?:в|к|до)\s+([а-я\d ]+)/)
-    if (timeWord) {
-      const [hour, len] = number(timeWord[1])
-      if (hour && +hour < 24) {
-        const remain = timeWord[1]
-          .slice(len)
-          .trim()
-          .replace(/^час(?:а|ов)?\s*/, '')
-        const [min] = number(remain)
-        let h = +hour
-        if (h < 12 && /вечер|дня|днем/.test(s)) h += 12
-        if ((h >= 12 || /утра|утром|вечер|дня|днем|ночи|час/.test(s) || min) && +min < 60)
-          time = String(h).padStart(2, '0') + ':' + min.padStart(2, '0')
-      }
-    }
-  }
+  let title = s
+  for (const [a, b] of [...spans].reverse()) title = title.slice(0, a) + ' ' + title.slice(b)
+  const tm = title.match(/(?:^|\s)(?:(?:в|к|до|на)\s+)?([01]?\d|2[0-3]):([0-5]\d)(?=\D|$)/)
+  const { time, phrase } = tm
+    ? { time: tm[1].padStart(2, '0') + ':' + tm[2], phrase: tm[0].trim() }
+    : spokenTime(title)
+  if (time && !journal) title = title.replace(phrase, ' ')
   if (
     /(?:понедельник|вторник|среду|четверг|пятниц|суббот|воскресень|через \d+|через [а-я]+ (?:минут|час|дн|недел)|через час|января|февраля|марта|апреля|мая |июня|июля|августа|сентября|октября|ноября|декабря)/.test(
       s,
@@ -172,8 +249,6 @@ export function parse(raw, context = '', ref = new Date(), dict = '') {
     reason = 'Уточните дату'
   if (!journal && /(?:^|\s)(?:в|до|к)\s+\d{1,2}(?=[\s.,]|$)/.test(s) && !time)
     reason = reason || 'Уточните время'
-  let title = s
-  for (const [a, b] of spans.reverse()) title = title.slice(0, a) + ' ' + title.slice(b)
   title = title
     .replace(/(?:^|\s)(?:на|по|для|у|в|со|с)\s+(?=[ ,.;:]|$)/g, ' ')
     .replace(
@@ -184,11 +259,6 @@ export function parse(raw, context = '', ref = new Date(), dict = '') {
     .replace(/^(?:надо|нужно|требуется|задача)\s+/, '')
     .replace(/\s+/g, ' ')
     .trim()
-  if (time && tm && !journal)
-    title = title
-      .replace(tm[0].trim(), '')
-      .trim()
-      .replace(/^[,.:; ]+/, '')
   if (journal && !title) reason = 'Уточните содержание заметки'
   if (/(?:\d{1,2}\.\d{2}|\d{1,2}:\d{2})/.test(s) && !tm && !journal) reason = 'Уточните дату или время'
   if (!many && /\b\d+\s*(?:и|или)\s*\d+\b/.test(s) && unit && !reason) reason = 'Уточните номера'
@@ -207,6 +277,9 @@ export function parse(raw, context = '', ref = new Date(), dict = '') {
     )
   )
     reason = 'Уточните, это задача или результат работы'
+  if (!reason && /(?:^|\s)склада\s+\d/.test(title) && pad) reason = 'Уточните объект в тексте'
+  const fields =
+    many || reason ? [] : spans.filter(([a, b, k, v]) => ['Куст', 'Скважина'].includes(k) && /^\d+$/.test(v))
   title = title.replace(/(?<![а-я])агзу(?![а-я])/gi, 'АГЗУ')
   return {
     title: title.charAt(0).toUpperCase() + title.slice(1),
@@ -220,5 +293,8 @@ export function parse(raw, context = '', ref = new Date(), dict = '') {
     time,
     reason,
     raw,
+    review: grouped.review,
+    fields,
+    normalized: s,
   }
 }

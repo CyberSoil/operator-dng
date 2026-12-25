@@ -536,6 +536,13 @@ function plan(c) {
       (t) =>
         t.object === id && t.date === p.date && objectKey(t.title) === objectKey(p.title) && !complete(t),
     )
+  if (
+    c.audio &&
+    !p.journal &&
+    p.fields.length &&
+    /(?:^|\s)(?:запуск|пуск|запустить)(?![а-я])/i.test(p.title.toLowerCase())
+  )
+    p.review ||= 'Перед сохранением запуска проверьте номера и время.'
   if (duplicate) p.reason = p.reason || 'Похожая задача уже есть'
   if (c.audio && missing.length) p.reason = p.reason || 'Подтвердите новый объект'
   if (c.audio && (db.model === 'tiny' || db.verifyAll)) p.reason = p.reason || 'Проверьте распознанную задачу'
@@ -584,8 +591,8 @@ function assign(c, p) {
 }
 function route(c) {
   const p = plan(c)
-  if (!p.reason) return assign(c, p)
-  c.reason = p.reason
+  if (!p.reason && !p.review) return assign(c, p)
+  c.reason = p.review || p.reason
   save()
   render()
   capture(c)
@@ -625,8 +632,8 @@ async function capture(c) {
  ${c.audio ? '<div id="player"></div>' : ''}
  ${
    open
-     ? `<p>${esc(c.reason)}</p><textarea id="words" maxlength="4000" placeholder="Введите или исправьте текст">${esc(c.text)}</textarea>
- <div id="preview"></div>
+     ? `<p id="reviewHint"></p><textarea id="words" maxlength="4000" placeholder="Введите или исправьте текст">${esc(c.text)}</textarea>
+ <div id="numbers" class="flex"></div><div id="preview"></div>
  ${c.audio ? btn(modelReady ? 'again:' + c.id : 'models', modelReady ? 'Распознать ещё раз' : 'Настроить распознавание', 'secondary') : ''}
  ${btn('manual:' + c.id, 'Выбрать объект вручную', 'secondary')}${btn('log:' + c.id, 'Записать в журнал', 'secondary')}`
      : '<p class="note">' +
@@ -638,8 +645,42 @@ async function capture(c) {
  ${btn('delcap:' + c.id, 'Удалить исходную запись', 'danger')}`,
   )
   if (open) {
-    const update = () => {
+    const words = $('#words'),
+      numbers = $('#numbers')
+    const update = (rebuild = true) => {
       const p = proposed()
+      const manual = c.text !== words.value.trim()
+      $('#reviewHint').textContent =
+        p.review || (!manual && !p.reason ? c.reason : '') || (!words.value.trim() ? c.reason : '')
+      if (rebuild) {
+        numbers.innerHTML = p.fields
+          .map(
+            ([, , name, value], i) =>
+              '<label>' +
+              esc(name) +
+              '<input inputmode="numeric" autocomplete="off" maxlength="10" data-position="' +
+              i +
+              '" value="' +
+              esc(value) +
+              '"></label>',
+          )
+          .join('')
+        const inputs = Array.from(numbers.querySelectorAll('input'))
+        for (const el of inputs) el.onfocus = () => el.select()
+        numbers.oninput = () => {
+          if (inputs.some((el) => !/^\d{1,10}$/.test(el.value))) {
+            $('#preview').innerHTML = '<p class="hot">Введите номер цифрами</p>'
+            return
+          }
+          let text = p.normalized
+          for (let i = inputs.length - 1; i >= 0; i--) {
+            const [a, b, name] = p.fields[i]
+            text = text.slice(0, a) + name + ' ' + inputs[i].value + text.slice(b)
+          }
+          words.value = text
+          update(false)
+        }
+      }
       const safe =
         !p.reason ||
         ['Подтвердите новый объект', 'Похожая задача уже есть', 'Проверьте распознанную задачу'].includes(
@@ -658,13 +699,17 @@ async function capture(c) {
           (safe
             ? btn(
                 'confirm:' + c.id,
-                p.missing.length ? 'Создать объект и сохранить' : 'Подтвердить',
+                p.review
+                  ? 'Номера верны, сохранить'
+                  : p.missing.length
+                    ? 'Создать объект и сохранить'
+                    : 'Подтвердить',
                 'primary',
               )
             : '')
         : ''
     }
-    $('#words').oninput = update
+    $('#words').oninput = () => update()
     update()
     $('#preview').onchange = (e) => {
       if (e.target.id === 'pickPad' && e.target.value) {
@@ -690,7 +735,7 @@ async function capture(c) {
 function help() {
   modal(
     'Как говорить',
-    `<p>Одна запись — одна задача. Сначала назовите объект, затем действие. Номер можно произнести словами.</p>
+    `<p>Одна запись — одна задача. Сначала назовите объект, затем действие. Номер можно произнести словами. Если номер скважины произнесён парами, сверьте цифры. Для исправления нажмите на номер под текстом.</p>
  ${box(['Куст 12, скважина 345, проверить давление завтра в 11:00', 'Куст 16, АГЗУ 2, срочно осмотреть задвижки', 'Куст 15, блок гребёнки, снять показания', 'Общая задача, каждый день подготовить отчёт', 'В журнал, куст 12, пробы отобраны'].map((s) => '<div class="panel">' + s + '</div>').join(''))}
  <p>Если куст уже выбран, можно говорить «Скважина 345, проверить давление». Утро и вечер сохраняются словами. Для календаря укажите точное время.</p>
  <p>Новые номера подтверждайте на слух. Фраза «На всех кустах» создаёт одну общую задачу. Голосом нельзя закрыть задачу или управлять оборудованием.</p>
@@ -923,7 +968,7 @@ function report() {
 function settings() {
   modal(
     'Настройки',
-    `<p>Оператор ДНГ 3.0 · ${offline ? 'Офлайн-копия готова' : 'Проверяю офлайн-копию'}</p>
+    `<p>Оператор ДНГ 3.1 · ${offline ? 'Офлайн-копия готова' : 'Проверяю офлайн-копию'}</p>
  ${box(go('models', 'wave', 'Распознавание', modelReady ? 'Whisper ' + db.model : 'Пакет не установлен') + go('help', 'mic', 'Как говорить'))}
  <label class="switch">Останавливать запись после паузы<input type="checkbox" name="auto" ${db.manualStop ? '' : 'checked'}></label>
  <label class="switch">Проверять все голосовые задачи<input type="checkbox" name="verify" ${db.verifyAll ? 'checked' : ''}></label>
@@ -1124,6 +1169,7 @@ document.addEventListener('click', async (e) => {
     case 'manual':
     case 'log': {
       if (c && $('#words')) {
+        if (c.audio && c.text) c.original ??= c.text
         c.text = $('#words').value.trim()
         if (!save()) return
       }
