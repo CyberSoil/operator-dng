@@ -61,12 +61,12 @@ export async function record({ meter, ready, auto, finish, fail }) {
     document.removeEventListener('visibilitychange', hidden)
     for (const node of [src, proc, gain]) node?.disconnect()
     stream?.getTracks().forEach((t) => t.stop())
-    ctx.close().catch(() => {})
+    return ctx.close().catch(() => {})
   }
   const stop = async (interrupted = false) => {
     if (stopped) return
     stopped = true
-    clean()
+    await clean()
     if (!count) {
       fail('Нет звука. Проверьте доступ к микрофону.')
       return

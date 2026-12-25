@@ -1,4 +1,4 @@
-const CACHE = 'operator-dng-v3.2.0'
+const CACHE = 'operator-dng-v3.3.0'
 const files = [
   './',
   './index.html',

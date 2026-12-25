@@ -666,3 +666,8 @@ dialog .danger {
     }
   }
 }
+
+/* Active local processing remains visible on every tab. */
+.asr-panel { margin-bottom: 16px; border: 1px solid var(--line, #8392a755); border-radius: 20px; }
+.asr-panel progress { display: block; width: 100%; margin: 12px 0; }
+.asr-panel h2 { margin: 8px 0; }

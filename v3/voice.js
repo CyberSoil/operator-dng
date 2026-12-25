@@ -153,38 +153,55 @@ export function unload() {
   clearTimeout(timer)
   worker?.terminate()
   worker = null
-  if (rejectJob) rejectJob(Error('Распознавание остановлено'))
+  const reject = rejectJob
   rejectJob = null
+  reject?.(Error('Распознавание остановлено'))
 }
-export function transcribe(m, pcm) {
+export function transcribe(m, pcm, onStage = () => {}) {
   if (active !== m || rejectJob) unload()
   active = m
   return new Promise((resolve, reject) => {
-    worker ??= new Worker(new URL('./recognize.js', import.meta.url), { type: 'module' })
-    rejectJob = reject
-    clearTimeout(timer)
-    timer = setTimeout(
-      () => {
-        reject(Error('Телефон не успел обработать запись'))
+    try {
+      worker ??= new Worker(new URL('./recognize.js', import.meta.url), { type: 'module' })
+      rejectJob = reject
+      clearTimeout(timer)
+      timer = setTimeout(
+        () => {
+          reject(Error('Превышено время обработки. Попробуйте Base или диктовку iPhone.'))
+          unload()
+        },
+        m === 'small' ? 180000 : 120000,
+      )
+      worker.onerror = (e) => {
+        reject(Error(e.message || 'Ошибка запуска модели'))
         unload()
-      },
-      m === 'small' ? 180000 : 120000,
-    )
-    worker.onerror = (e) => {
-      reject(Error(e.message || 'Ошибка запуска модели'))
+      }
+      worker.onmessageerror = () => {
+        reject(Error('Не получен ответ модели'))
+        unload()
+      }
+      worker.onmessage = ({ data }) => {
+        if (data.stage) {
+          onStage(data.stage)
+          return
+        }
+        clearTimeout(timer)
+        rejectJob = null
+        if (data.error) {
+          reject(Error(data.error))
+          unload()
+          return
+        }
+        resolve(data.text)
+        // Release Small and the installation warm-up immediately to reduce memory pressure.
+        if (m === 'small' || !pcm) unload()
+        else timer = setTimeout(unload, 45000)
+      }
+      onStage('Запускаю голосовой модуль')
+      worker.postMessage({ name, root, m, pcm }, pcm ? [pcm.buffer] : [])
+    } catch (e) {
+      reject(e)
       unload()
     }
-    worker.onmessage = ({ data }) => {
-      clearTimeout(timer)
-      rejectJob = null
-      if (data.error) {
-        reject(Error(data.error))
-        unload()
-        return
-      }
-      resolve(data.text)
-      timer = setTimeout(unload, 90000)
-    }
-    worker.postMessage({ name, root, m, pcm }, pcm ? [pcm.buffer] : [])
   })
 }

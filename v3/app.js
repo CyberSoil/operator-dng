@@ -76,6 +76,7 @@ let page = 'home',
   period = 'day',
   modelReady = false,
   working = false,
+  activeJob,
   installing,
   activeAudio,
   toastTimer,
@@ -343,6 +344,21 @@ function journal() {
     )
   )
 }
+const modelLabel = (m) => ({ tiny: 'Tiny', base: 'Base', small: 'Small' }[m] || '')
+function processingPanel() {
+  return `<div class="panel asr-panel" role="status"><small>Whisper ${modelLabel(activeJob.model)} · Локально, без интернета</small>
+    <h2 id="asrStage">${esc(activeJob.stage)}</h2>
+    <progress aria-label="Распознавание"></progress>
+    <p class="small"><span id="asrElapsed">0 с</span> · Аудио сохранено. Оставьте приложение открытым.</p>
+    ${btn('cancelRecognition', 'Остановить обработку', 'secondary')}</div>`
+}
+function updateProcessing() {
+  if (!activeJob) return
+  const stage = $('#asrStage'), elapsed = $('#asrElapsed')
+  if (stage) stage.textContent = activeJob.stage
+  if (elapsed) elapsed.textContent = Math.floor((Date.now() - activeJob.started) / 1000) + ' с'
+}
+setInterval(updateProcessing, 1000)
 function render() {
   if (locked) {
     root.innerHTML =
@@ -350,7 +366,7 @@ function render() {
       btn('rescue', 'Скачать исходные данные', 'primary')
     return
   }
-  root.innerHTML = {
+  root.innerHTML = (activeJob ? processingPanel() : '') + {
     home,
     tasks,
     journal,
@@ -807,7 +823,7 @@ function models() {
   modal(
     'Голос без сети',
     `<p>Загрузите пакет один раз при хорошей связи. Оставьте приложение открытым до проверки. Запись обрабатывается на устройстве.</p>
- ${box(go('install:small', 'wave', 'Whisper Small · 263 МБ', 'Точнее, но тяжелее. Попробуйте на iPhone 17', db.model === 'small' && modelReady ? '✓' : '') + go('install:base', 'wave', 'Whisper Base · 91 МБ', 'Средний по размеру', db.model === 'base' && modelReady ? '✓' : '') + go('install:tiny', 'wave', 'Whisper Tiny · 55 МБ', 'Легче, с проверкой каждой записи', db.model === 'tiny' && modelReady ? '✓' : ''))}
+ ${box(go('install:small', 'wave', 'Whisper Small · 263 МБ', 'Точнее, но больше памяти · экспериментальный', db.model === 'small' && modelReady ? '✓' : '') + go('install:base', 'wave', 'Whisper Base · 91 МБ', 'Средний по размеру', db.model === 'base' && modelReady ? '✓' : '') + go('install:tiny', 'wave', 'Whisper Tiny · 55 МБ', 'Легче, с проверкой каждой записи', db.model === 'tiny' && modelReady ? '✓' : ''))}
  <div id="loading"></div><p>Загрузка с jsDelivr и Hugging Face начинается по нажатию. При обрыве повторите загрузку. Готовые файлы будут использованы снова.</p>
  ${btn('help', 'Примеры команд', 'secondary')}${btn('settings', 'Словарь и настройки', 'secondary')}`,
   )
@@ -832,7 +848,9 @@ async function install(m) {
     }
     await voice.install(m, progress, installing.signal)
     if (installing.signal.aborted) throw Error()
-    await voice.transcribe(m, null)
+    await voice.transcribe(m, null, (stage) => {
+      if ($('#percent')) $('#percent').textContent = stage + '…'
+    })
     if (installing.signal.aborted) throw Error()
     db.model = m
     modelReady = true
@@ -847,26 +865,49 @@ async function install(m) {
     if ($('#loading')) $('#loading').textContent = msg
     if (!sheet.open) toast(msg)
   } finally {
+    voice.unload()
     installing = null
   }
 }
 async function recognize(c, review = false) {
-  if (working || installing) return
+  if (working || installing || !c || c.link) return
+  const model = db.model
+  if (!modelReady || !model) {
+    toast('Сначала загрузите голосовой пакет', 'models', 'Выбрать')
+    return
+  }
+  const job = { model, started: Date.now(), stage: 'Читаю аудиозапись', cancelled: false }
+  activeJob = job
   working = true
+  const stage = (value) => {
+    job.stage = value
+    c.asr = { model, stage: value }
+    c.reason = value + '…'
+    save()
+    updateProcessing()
+  }
+  stage(job.stage)
   render()
+  updateProcessing()
   try {
+    if (!await voice.available(model)) throw Error('Голосовой пакет неполный. Загрузите его ещё раз.')
     const data = await audio.read(c.id)
     if (!data) throw Error('Аудиофайл не найден')
-    const text = await voice.transcribe(db.model, audio.decode(data))
-    if (!text) throw Error('Не удалось разобрать фразу')
-    c.text = text
-    c.original ??= text
+    if (job.cancelled) throw Error('Распознавание остановлено')
+    const result = await voice.transcribe(model, audio.decode(data), stage)
+    if (!result) throw Error('Не удалось разобрать фразу')
+    c.text = result
+    c.original ??= result
     c.reason = ''
   } catch (e) {
-    c.reason = 'Не удалось распознать. ' + e.message
+    c.reason = job.cancelled
+      ? 'Обработка остановлена. Аудио сохранено.'
+      : 'Не удалось распознать (' + modelLabel(model) + '). ' + e.message
     review = true
   } finally {
     working = false
+    activeJob = null
+    delete c.asr
   }
   if (!db.captures.includes(c) || c.link) return render()
   if (!save()) return
@@ -875,6 +916,7 @@ async function recognize(c, review = false) {
     save()
     render()
     if (!sheet.open) capture(c)
+    else toast('Обработка завершена. Проверьте запись.', 'capture:' + c.id)
   } else route(c)
 }
 async function record() {
@@ -882,6 +924,7 @@ async function record() {
     toast('Дождитесь обработки или завершения загрузки')
     return
   }
+  voice.unload()
   const c = { id: uid(), at: Date.now(), audio: true, text: '', context: context()?.id }
   const stop = $('#stop'),
     bars = $('#wave')
@@ -1029,7 +1072,7 @@ function report() {
 function settings() {
   modal(
     'Настройки',
-    `<p>Оператор ДНГ 3.2 · ${offline ? 'Офлайн-копия готова' : 'Проверяю офлайн-копию'}</p>
+    `<p>Оператор ДНГ 3.3 · ${offline ? 'Офлайн-копия готова' : 'Проверяю офлайн-копию'}</p>
  ${box(go('models', 'wave', 'Распознавание', modelReady ? 'Whisper ' + db.model : 'Пакет не установлен') + go('help', 'mic', 'Как говорить'))}
  <label>Главная кнопка микрофона<select name="inputMode">${options(
    [
@@ -1137,6 +1180,14 @@ document.addEventListener('click', async (e) => {
       break
     case 'install':
       await install(id)
+      break
+    case 'cancelRecognition':
+      if (activeJob) {
+        activeJob.cancelled = true
+        activeJob.stage = 'Останавливаю…'
+        voice.unload()
+        updateProcessing()
+      }
       break
     case 'cancelDownload':
       installing?.abort()
@@ -1311,6 +1362,16 @@ async function init() {
       .catch(() => toast('Офлайн-копия недоступна. Проверьте сеть.'))
   }
   if (locked) return
+  let recovered = false
+  for (const c of pending()) {
+    if (c.audio && (c.asr || c.reason === 'Ждёт распознавания')) {
+      const stage = c.asr && typeof c.asr.stage === 'string' ? ' (' + c.asr.stage + ')' : ''
+      c.reason = 'Обработка не завершена' + stage + '. Аудио сохранено. Повторите распознавание.'
+      delete c.asr
+      recovered = true
+    }
+  }
+  if (recovered) save()
   if (db.model) modelReady = await voice.available(db.model).catch(() => false)
   try {
     const orphans = (await audio.keys()).filter((id) => !cap(id))
